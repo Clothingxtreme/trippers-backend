@@ -4,6 +4,8 @@ node_modules/
 # Environment variables
 .env
 
+trippers.zip
+
 # OS junk
 .DS_Store
 Thumbs.db
