@@ -7,8 +7,18 @@ const sendEmail = require('../utils/sendEmail');
 
 // ✅ SIGNUP — user email verification setup
 exports.signup = async (req, res) => {
-  const { fullName, email, password, role } = req.body;
+  let { fullName, email, password, role } = req.body;
+
   try {
+    // basic hygiene
+    fullName = String(fullName || '').trim();
+    email = String(email || '').trim().toLowerCase();
+    role = ['user','vendor','admin'].includes(role) ? role : 'user';
+
+    if (!fullName || !email || !password) {
+      return res.status(400).json({ message: 'fullName, email and password are required' });
+    }
+
     const userExists = await User.findOne({ email });
     if (userExists) return res.status(400).json({ message: 'User already exists' });
 
@@ -31,17 +41,22 @@ exports.signup = async (req, res) => {
       <a href="${verifyUrl}">${verifyUrl}</a>
     `;
 
-    await sendEmail({
-  to: email,
-  subject: 'Verify your email',
-  html,
-});
+    try {
+      await sendEmail({ to: email, subject: 'Verify your email', html });
+      return res.status(201).json({ message: 'User created. Please check your email to verify your account.' });
+    } catch (mailErr) {
+      // email failed but account exists; let client know they can request a new link
+      return res.status(201).json({
+        message: 'User created, but verification email could not be sent. Use /api/auth/resend-verification to get a new link.',
+        error: mailErr.message,
+      });
+    }
 
-    res.status(201).json({ message: 'User created. Please check your email to verify your account.' });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return res.status(500).json({ message: err.message });
   }
 };
+
 
 // ✅ VERIFY EMAIL
 exports.verifyEmail = async (req, res) => {
