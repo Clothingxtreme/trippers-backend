@@ -31,7 +31,11 @@ exports.signup = async (req, res) => {
       <a href="${verifyUrl}">${verifyUrl}</a>
     `;
 
-    await sendEmail(email, 'Verify your email', html);
+    await sendEmail({
+  to: email,
+  subject: 'Verify your email',
+  html,
+});
 
     res.status(201).json({ message: 'User created. Please check your email to verify your account.' });
   } catch (err) {
