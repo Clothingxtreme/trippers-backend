@@ -34,12 +34,13 @@ exports.signup = async (req, res) => {
       isVerified: false,
     });
 
-    const verifyUrl = `${process.env.BASE_URL}/api/auth/verify/${verificationToken}`;
-    const html = `
-      <p>Hi ${fullName},</p>
-      <p>Thanks for signing up! Please click the link below to verify your email:</p>
-      <a href="${verifyUrl}">${verifyUrl}</a>
-    `;
+    const clientVerifyUrl = `${process.env.BASE_URL}/api/auth/verify/${verificationToken}`; // ✅ backend link
+
+const html = `
+  <p>Hi ${fullName},</p>
+  <p>Thanks for signing up! Please click the link below to verify your email:</p>
+  <a href="${clientVerifyUrl}">${clientVerifyUrl}</a>
+`;
 
     try {
       await sendEmail({ to: email, subject: 'Verify your email', html });
@@ -60,18 +61,22 @@ exports.signup = async (req, res) => {
 
 // ✅ VERIFY EMAIL
 exports.verifyEmail = async (req, res) => {
-  const { token } = req.params;
   try {
+    const { token } = req.params;
+
     const user = await User.findOne({ verificationToken: token });
-    if (!user) return res.status(400).json({ message: 'Invalid or expired verification token' });
+
+    if (!user) {
+      return res.status(400).json({ message: 'Invalid or expired verification link' });
+    }
 
     user.isVerified = true;
     user.verificationToken = undefined;
     await user.save();
 
-    res.status(200).json({ message: 'Email verified successfully. You can now log in.' });
+    return res.redirect(`${process.env.CLIENT_URL || "http://localhost:3000"}/verify-success`);
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    return res.status(500).json({ message: 'Something went wrong.' });
   }
 };
 
