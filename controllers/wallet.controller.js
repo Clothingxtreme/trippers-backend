@@ -1,5 +1,6 @@
 const Wallet = require('../models/wallet.model');
 const Transaction = require('../models/transaction.model');
+const PendingTopup = require("../models/pendingTopup.model");
 const { initializeTransaction } = require("../utils/paystack");
 const crypto = require("crypto");
 
