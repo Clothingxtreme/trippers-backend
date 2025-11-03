@@ -1,5 +1,7 @@
 const Wallet = require('../models/wallet.model');
 const Transaction = require('../models/transaction.model');
+const { initializeTransaction } = require("../utils/paystack");
+const crypto = require("crypto");
 
 exports.getWallet = async (req, res) => {
   try {
@@ -46,5 +48,44 @@ exports.getTransactions = async (req, res) => {
     res.json(transactions);
   } catch (err) {
     res.status(500).json({ message: err.message });
+  }
+};
+
+exports.initiateTopup = async (req, res) => {
+  const user = req.user;
+  const { amount, gateway } = req.body;
+
+  if (!amount || !gateway || gateway !== "paystack") {
+    return res.status(400).json({ message: "Invalid request. Only Paystack supported for now." });
+  }
+
+  try {
+    const reference = `TRP-${crypto.randomBytes(8).toString("hex")}`;
+    const callback_url = `${process.env.BASE_URL}/api/webhooks/paystack`;
+
+    // Save to PendingTopup
+    await PendingTopup.create({
+      userId: user._id,
+      amount,
+      reference,
+      gateway: "paystack",
+    });
+
+    const initRes = await initializeTransaction({
+      amount: amount * 100, // in kobo
+      email: user.email,
+      reference,
+      callback_url,
+    });
+
+    return res.status(200).json({
+      gateway: "paystack",
+      reference,
+      amount,
+      authorizationUrl: initRes.data.authorization_url,
+    });
+  } catch (err) {
+    console.error("Paystack init error:", err?.response?.data || err.message);
+    return res.status(500).json({ message: "Failed to initialize transaction" });
   }
 };

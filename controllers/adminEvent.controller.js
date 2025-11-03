@@ -39,7 +39,7 @@ const updateEvent = async (req, res) => {
 };
 
 /**
- * ✅ Admin only – soft delete event (mark as inactive)
+ * Admin only – soft delete event (mark as inactive)
  */
 const deleteEvent = async (req, res) => {
   try {
@@ -142,7 +142,7 @@ exports.approveExternalEvent = async (req, res) => {
 };
 
 /**
- * ✅ Admin approves an external event (set status to "approved")
+ * Admin can approves an external event (set status to "approved")
  */
 const approveExternalEvent = async (req, res) => {
   try {

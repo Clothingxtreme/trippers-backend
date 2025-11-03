@@ -14,6 +14,7 @@ const adminEventRoutes = require('./routes/adminEvent.routes');
 const userRoutes = require('./routes/user.routes');
 const organizerRoutes = require('./routes/organizer.routes');
 const externalEventRoutes = require('./routes/externalEvent.routes');
+const webhookRoutes = require('./routes/webhook.routes');
 
 dotenv.config();
 
@@ -30,8 +31,10 @@ app.use('/api/admin/events', adminEventRoutes);
 app.use('/api/users', userRoutes);
 app.use('/api/organizers', organizerRoutes);
 app.use('/api/external-events', externalEventRoutes);
+app.use('/api/webhooks', webhookRoutes);
 
-// Test route
+
+
 app.get('/', (req, res) => {
   res.send('Trippers Backend API');
 });

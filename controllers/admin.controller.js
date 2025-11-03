@@ -2,13 +2,13 @@ const Wallet = require('../models/wallet.model');
 const Transaction = require('../models/transaction.model');
 const User = require('../models/user.model');
 
-// ✅ View all user balances
+// View all user balances
 exports.getAllWallets = async (req, res) => {
   const wallets = await Wallet.find().populate('user', 'fullName email role');
   res.json(wallets);
 };
 
-// ✅ View specific user's wallet + transaction history
+// View specific user's wallet + transaction history
 exports.getUserWalletAndTransactions = async (req, res) => {
   const userId = req.params.userId;
   const wallet = await Wallet.findOne({ user: userId }).populate('user', 'fullName email');
@@ -16,7 +16,7 @@ exports.getUserWalletAndTransactions = async (req, res) => {
   res.json({ wallet, transactions });
 };
 
-// ✅ Credit user wallet
+// Credit user wallet
 exports.creditUser = async (req, res) => {
   const { userId, amount } = req.body;
   if (amount <= 0) return res.status(400).json({ message: 'Invalid amount' });
@@ -29,7 +29,7 @@ exports.creditUser = async (req, res) => {
 
   await Transaction.create({
     user: userId,
-    type: 'admin_credit', // ✅ deposit = credit
+    type: 'admin_credit', // deposit = credit
     amount,
     status: 'completed',
   });
@@ -37,7 +37,7 @@ exports.creditUser = async (req, res) => {
   res.json({ message: 'User credited successfully', balance: wallet.balance });
 };
 
-// ✅ Debit user wallet
+// Debit user wallet
 exports.debitUser = async (req, res) => {
   const { userId, amount } = req.body;
   const wallet = await Wallet.findOne({ user: userId });
@@ -51,7 +51,7 @@ exports.debitUser = async (req, res) => {
 
   await Transaction.create({
     user: userId,
-    type: 'admin_debit', // ✅ changed from 'withdrawal'
+    type: 'admin_debit', // changed from 'withdrawal'
     amount,
     status: 'completed',
   });
@@ -59,7 +59,7 @@ exports.debitUser = async (req, res) => {
   res.json({ message: 'User debited successfully', balance: wallet.balance });
 };
 
-// ✅ Manual balance update (override)
+// Manual balance update (override)
 exports.editUserBalance = async (req, res) => {
   const { userId, newBalance } = req.body;
   const wallet = await Wallet.findOneAndUpdate(
@@ -71,7 +71,7 @@ exports.editUserBalance = async (req, res) => {
   res.json({ message: 'User balance updated manually', balance: wallet.balance });
 };
 
-// ✅ Get all transactions
+// Get all transactions
 exports.getAllTransactions = async (req, res) => {
   const transactions = await Transaction.find()
     .populate('user', 'fullName email')

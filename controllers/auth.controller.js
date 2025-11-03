@@ -5,7 +5,7 @@ const jwt = require('jsonwebtoken');
 const generateToken = require('../utils/generateToken');
 const sendEmail = require('../utils/sendEmail');
 
-// ✅ SIGNUP — user email verification setup
+// SIGNUP — user email verification setup
 exports.signup = async (req, res) => {
   let { fullName, email, password, role } = req.body;
 
@@ -59,7 +59,7 @@ const html = `
 };
 
 
-// ✅ VERIFY EMAIL
+// VERIFY EMAIL
 exports.verifyEmail = async (req, res) => {
   try {
     const { token } = req.params;
@@ -80,24 +80,24 @@ exports.verifyEmail = async (req, res) => {
   }
 };
 
-// ✅ LOGIN — with hashed OTP if 2FA enabled
+// LOGIN — with hashed OTP if 2FA enabled
 exports.login = async (req, res) => {
   const { email, password } = req.body;
   try {
-    // ✅ Fetch user once
+    // Fetch user once
     let user = await User.findOne({ email });
     if (!user) return res.status(400).json({ message: 'Invalid email or password' });
 
-    // ✅ Check if email is verified
+    // Check if email is verified
     if (!user.isVerified) {
       return res.status(403).json({ message: 'Please verify your email before logging in.' });
     }
 
-    // ✅ Compare password
+    // Compare password
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) return res.status(400).json({ message: 'Invalid email or password' });
 
-    // ✅ If 2FA is enabled
+    // If 2FA is enabled
     if (user.is2FAEnabled) {
       const code = Math.floor(100000 + Math.random() * 900000); // 6-digit OTP
       const expires = new Date(Date.now() + 3 * 60 * 1000); // expires in 3 mins
@@ -111,7 +111,7 @@ exports.login = async (req, res) => {
       console.log("Sending OTP to:", user.email);
 
       await sendEmail({
-        to: user.email, // ✅ Defined
+        to: user.email, // Defined
         subject: 'Your 2FA Login Code',
         html: `<p>Your login code is: <b>${code}</b></p><p>This code will expire in 3 minutes.</p>`
       });
@@ -123,7 +123,7 @@ exports.login = async (req, res) => {
       });
     }
 
-    // ✅ If 2FA not enabled
+    // If 2FA not enabled
     res.status(200).json({
       message: 'Login successful',
       user: {
@@ -141,7 +141,7 @@ exports.login = async (req, res) => {
 };
 
 
-// ✅ VERIFY 2FA — checks hash instead of raw OTP
+// VERIFY 2FA — checks hash instead of raw OTP
 exports.verify2FA = async (req, res) => {
 
   
@@ -163,7 +163,7 @@ exports.verify2FA = async (req, res) => {
     return res.status(400).json({ message: '2FA code expired' });
   }
 
-  // ✅ Clear old OTP fields
+  // Clear old OTP fields
   user.twoFACode = null;
   user.twoFACodeExpires = null;
   await user.save();
@@ -182,7 +182,7 @@ exports.verify2FA = async (req, res) => {
   });
 };
 
-// ✅ ENABLE 2FA
+// ENABLE 2FA
 exports.enable2FA = async (req, res) => {
   const userId = req.user.id;
   const user = await User.findById(userId);
@@ -194,7 +194,7 @@ exports.enable2FA = async (req, res) => {
   res.status(200).json({ message: '2FA has been enabled' });
 };
 
-// ✅ DISABLE 2FA
+// DISABLE 2FA
 exports.disable2FA = async (req, res) => {
   const userId = req.user.id;
   const user = await User.findById(userId);
@@ -216,7 +216,7 @@ exports.forgotPassword = async (req, res) => {
     const user = await User.findOne({ email });
     if (!user) return res.status(404).json({ message: 'User not found' });
 
-    // 🔐 Generate plain token & hash it
+    // Generate plain token & hash it
     const resetToken = crypto.randomBytes(32).toString('hex');
     const hashedToken = crypto.createHash('sha256').update(resetToken).digest('hex');
 
@@ -264,7 +264,7 @@ exports.resetPassword = async (req, res) => {
       return res.status(400).json({ message: 'Invalid or expired token' });
     }
 
-    // ✅ Hash new password before saving
+    // Hash new password before saving
     const salt = await bcrypt.genSalt(10);
     user.password = await bcrypt.hash(newPassword, salt);
 
