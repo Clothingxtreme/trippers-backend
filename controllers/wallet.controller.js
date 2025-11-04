@@ -62,7 +62,7 @@ exports.initiateTopup = async (req, res) => {
 
   try {
     const reference = `TRP-${crypto.randomBytes(8).toString("hex")}`;
-    const callback_url = `${process.env.BASE_URL}/api/webhooks/paystack`;
+    const callback_url = `${process.env.CLIENT_URL}/wallet-success`;
 
     // Save to PendingTopup
     await PendingTopup.create({

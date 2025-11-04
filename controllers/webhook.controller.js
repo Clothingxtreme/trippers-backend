@@ -2,6 +2,7 @@ const crypto = require("crypto");
 const PendingTopup = require("../models/pendingTopup.model");
 const WalletTransaction = require("../models/walletTransaction.model");
 const User = require("../models/user.model");
+const Wallet = require("../models/wallet.model");
 
 exports.handlePaystackWebhook = async (req, res) => {
   const paystackSignature = req.headers["x-paystack-signature"];
@@ -28,8 +29,19 @@ exports.handlePaystackWebhook = async (req, res) => {
       const user = await User.findById(topup.userId);
       if (!user) return res.status(404).send("User not found");
 
-      user.wallet = (user.wallet || 0) + topup.amount;
-      await user.save();
+      // Optional: Update user.wallet if you still use it
+user.wallet = (user.wallet || 0) + topup.amount;
+await user.save();
+
+// ✅ Update actual Wallet collection too
+let wallet = await Wallet.findOne({ user: user._id });
+if (!wallet) {
+  wallet = await Wallet.create({ user: user._id, balance: topup.amount });
+} else {
+  wallet.balance += topup.amount;
+  await wallet.save();
+}
+
 
       await WalletTransaction.create({
         userId: user._id,
