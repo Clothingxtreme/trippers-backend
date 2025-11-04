@@ -278,3 +278,8 @@ exports.resetPassword = async (req, res) => {
     res.status(500).json({ message: 'Server error' });
   }
 };
+
+exports.logoutUser = async (req, res) => {
+  // Optionally: Add token to blacklist if you’re using Redis or DB
+  return res.status(200).json({ message: 'Logged out successfully' });
+};

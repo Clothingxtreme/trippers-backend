@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { signup, login, verifyEmail, verify2FA, enable2FA, disable2FA, forgotPassword, resetPassword } = require('../controllers/auth.controller');
+const { signup, login, verifyEmail, verify2FA, enable2FA, disable2FA, forgotPassword, resetPassword, logoutUser } = require('../controllers/auth.controller');
 const { protect: authMiddleware } = require('../middlewares/auth.middleware');
 
 router.post('/signup', signup);
@@ -11,5 +11,6 @@ router.put('/enable-2fa', authMiddleware, enable2FA);
 router.put('/disable-2fa', authMiddleware, disable2FA);
 router.post('/forgot-password', forgotPassword);
 router.post('/reset-password/:token', resetPassword);
+router.post('/logout', authMiddleware, logoutUser);
 
 module.exports = router;
