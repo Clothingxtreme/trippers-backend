@@ -24,7 +24,7 @@ exports.createBooking = async (req, res) => {
     if (!event) {
         return res.status(404).json({ message: 'Event not found' });
       }
-      if (event.status !== 'approved') {
+      if (event.status !== 'active') {
   return res.status(403).json({ message: 'Event not open for booking' });
       }
 
@@ -96,40 +96,85 @@ if (event.seatsAvailable !== undefined) {
 
 exports.getUserBookings = async (req, res) => {
   try {
-    const { page = 1, limit = 10, keyword = '' } = req.query;
+    const pageNum = parseInt(req.query.page, 10) || 1;
+    const limitNum = parseInt(req.query.limit, 10) || 10;
+    const keyword = (req.query.keyword || "").trim();
+    const skip = (pageNum - 1) * limitNum;
 
-    const query = {
-      user: req.user.id,
-    };
+    const baseQuery = { user: req.user.id };
 
-    if (keyword) {
-      query['$or'] = [
-        { 'event.title': { $regex: keyword, $options: 'i' } }, // fallback
-      ];
+    // total bookings for this user (no keyword filter)
+    const total = await Booking.countDocuments(baseQuery);
+
+    // get bookings for this page
+    let rawBookings = await Booking.find(baseQuery)
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limitNum)
+      .lean();
+
+    if (!rawBookings.length) {
+      return res.json({
+        total,
+        page: pageNum,
+        limit: limitNum,
+        results: 0,
+        bookings: [],
+      });
     }
 
-    const bookings = await Booking.find(query)
-      .populate({
-        path: 'event',
-        match: keyword ? { title: { $regex: keyword, $options: 'i' } } : {},
+    const eventIds = rawBookings
+      .filter(b => b.event)
+      .map(b => b.event.toString());
+
+    const [events, externalEvents] = await Promise.all([
+      Event.find({ _id: { $in: eventIds } }).lean(),
+      ExternalEvent.find({ _id: { $in: eventIds } }).lean(),
+    ]);
+
+    const eventMap = new Map();
+    events.forEach(e => eventMap.set(e._id.toString(), { ...e, source: "internal" }));
+    externalEvents.forEach(e => eventMap.set(e._id.toString(), { ...e, source: "external" }));
+
+    let bookings = rawBookings
+      .map(b => {
+        const ev = b.event ? eventMap.get(b.event.toString()) : null;
+        if (!ev) return null;
+
+        const bookingObj = {
+          id: b._id,
+          eventTitle: ev.title || "Untitled event",
+          eventDate: ev.date || null,
+          location: ev.location || ev.venue || "",
+          bookingDate: b.createdAt || b.updatedAt || null,
+          seats: b.seats || b.numberOfTickets || 0,
+          amountPaid: b.amountPaid || b.totalAmount || 0,
+          status: b.status || "active",
+          paymentMethod: b.paymentMethod || "wallet",
+        };
+
+        return bookingObj;
       })
-      .skip((page - 1) * limit)
-      .limit(parseInt(limit));
+      .filter(Boolean);
 
-    // Filter out null event if not matched during populate
-    const filtered = bookings.filter(b => b.event !== null);
+    if (keyword) {
+      const kw = keyword.toLowerCase();
+      bookings = bookings.filter(b =>
+        b.eventTitle.toLowerCase().includes(kw)
+      );
+    }
 
-    const total = await Booking.countDocuments({ user: req.user.id });
-
-    res.json({
+    return res.json({
       total,
-      page: parseInt(page),
-      limit: parseInt(limit),
-      results: filtered.length,
-      bookings: filtered,
+      page: pageNum,
+      limit: limitNum,
+      results: bookings.length,
+      bookings,
     });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error("getUserBookings error:", err);
+    return res.status(500).json({ message: "Server error" });
   }
 };
+
 
