@@ -1,180 +1,310 @@
-const Booking = require('../models/booking.model');
-const Event = require('../models/event.model');
-const ExternalEvent = require('../models/externalEvent.model');
-const Wallet = require('../models/wallet.model');
-const Transaction = require('../models/transaction.model');
+// controllers/booking.controller.js
+const Booking = require("../models/booking.model");
+const Event = require("../models/event.model");
+const ExternalEvent = require("../models/externalEvent.model");
+const Wallet = require("../models/wallet.model");
+const Transaction = require("../models/transaction.model");
+const User = require("../models/user.model");
+const { sendEventBookingEmail } = require("../services/notification.service");
 
+// Create a new booking for an internal or external event
 exports.createBooking = async (req, res) => {
   try {
     const { eventId, numberOfSeats } = req.body;
     const userId = req.user.id;
 
     // 1. Validate input
-    if (!eventId || !numberOfSeats || isNaN(numberOfSeats) || numberOfSeats < 1) {
-      return res.status(400).json({ message: 'Event ID and valid numberOfSeats are required' });
-    }
-
-    const seats = parseInt(numberOfSeats);
-
-    // 2. Get event
-    let event = await Event.findById(eventId);
-    if (!event) {
-      event = await ExternalEvent.findById(eventId);
-      }
-    if (!event) {
-        return res.status(404).json({ message: 'Event not found' });
-      }
-      if (event.status !== 'active') {
-  return res.status(403).json({ message: 'Event not open for booking' });
-      }
-
-
-    // 3. Check seat availability
-    if (event.seatsAvailable < seats) {
-      return res.status(400).json({ message: 'Not enough seats available' });
-    }
-
-    // 4. Check user wallet balance
-    const wallet = await Wallet.findOne({ user: userId });
-    const ticketPrice = Number(event.price ?? event.ticketPrice); // works for both Event & ExternalEvent
-const totalAmount = ticketPrice * Number(seats);
-
-if (isNaN(totalAmount) || totalAmount <= 0) {
-  return res.status(400).json({ message: 'Invalid booking amount calculation' });
-}
-
-// 5. Check wallet
-if (!wallet || Number(wallet.balance) < totalAmount) {
-  return res.status(400).json({ message: 'Insufficient wallet balance' });
-}
-
-// 6. Deduct amount safely
-wallet.balance = Number(wallet.balance) - totalAmount;
-await wallet.save();
-
-// Check seats only if the event has seatsAvailable (i.e. internal events)
-if (event.seatsAvailable !== undefined && event.seatsAvailable < seats) {
-  return res.status(400).json({ message: 'Not enough seats available' });
-}
-
-// Only update seats if it's a tracked internal event
-if (event.seatsAvailable !== undefined) {
-  event.seatsAvailable -= seats;
-  await event.save();
-}
-
-
-    // 6. Update event seat count
-    event.seatsAvailable -= seats;
-    await event.save();
-
-    // 7. Create booking
-    const booking = await Booking.create({
-      user: userId,
-      event: eventId,
-      seats,
-      amountPaid: totalAmount,
-      status: 'active',
-    });
-
-    // 8. Log transaction
-    await Transaction.create({
-      user: userId,
-      type: 'booking',
-      amount: totalAmount,
-      status: 'completed',
-      reference: `BOOK-${booking._id}`,
-      description: `Booked ${seats} seat(s) for ${event.title}`,
-    });
-
-    res.status(201).json({ message: 'Booking successful', booking });
-  } catch (err) {
-    console.error('Booking error:', err);
-    res.status(500).json({ message: 'Server error' });
-  }
-};
-
-exports.getUserBookings = async (req, res) => {
-  try {
-    const pageNum = parseInt(req.query.page, 10) || 1;
-    const limitNum = parseInt(req.query.limit, 10) || 10;
-    const keyword = (req.query.keyword || "").trim();
-    const skip = (pageNum - 1) * limitNum;
-
-    const baseQuery = { user: req.user.id };
-
-    // total bookings for this user (no keyword filter)
-    const total = await Booking.countDocuments(baseQuery);
-
-    // get bookings for this page
-    let rawBookings = await Booking.find(baseQuery)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limitNum)
-      .lean();
-
-    if (!rawBookings.length) {
-      return res.json({
-        total,
-        page: pageNum,
-        limit: limitNum,
-        results: 0,
-        bookings: [],
+    if (
+      !eventId ||
+      !numberOfSeats ||
+      isNaN(numberOfSeats) ||
+      Number(numberOfSeats) < 1
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Event ID and a valid numberOfSeats are required",
       });
     }
 
-    const eventIds = rawBookings
-      .filter(b => b.event)
-      .map(b => b.event.toString());
+    const seats = parseInt(numberOfSeats, 10);
 
-    const [events, externalEvents] = await Promise.all([
+    // 2. Get event (internal first, then external)
+    let event = await Event.findById(eventId);
+    let isExternal = false;
+
+    if (!event) {
+      event = await ExternalEvent.findById(eventId);
+      isExternal = true;
+    }
+
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        message: "Event not found",
+      });
+    }
+
+    // 3. Check status + basic capacity
+    if (!isExternal) {
+      // Internal event
+      if (event.status !== "active") {
+        return res.status(403).json({
+          success: false,
+          message: "Event is not open for booking",
+        });
+      }
+
+      if (typeof event.seatsAvailable === "number") {
+        if (event.seatsAvailable < seats) {
+          return res.status(400).json({
+            success: false,
+            message: "Not enough seats available for this event",
+          });
+        }
+      }
+    } else {
+      // External event
+      if (event.status !== "approved") {
+        return res.status(403).json({
+          success: false,
+          message: "External event is not approved for booking",
+        });
+      }
+
+      if (typeof event.maxCapacity === "number" && event.maxCapacity > 0) {
+        if (seats > event.maxCapacity) {
+          return res.status(400).json({
+            success: false,
+            message:
+              "Requested seats exceed maximum capacity for this external event",
+          });
+        }
+      }
+    }
+
+    // 4. Calculate amount
+    let ticketPrice = 0;
+
+    if (!isExternal) {
+      ticketPrice = event.price || 0;
+    } else {
+      if (event.eventType === "paid") {
+        ticketPrice = event.ticketPrice || 0;
+      } else {
+        ticketPrice = 0;
+      }
+    }
+
+    const totalAmount = ticketPrice * seats;
+
+    // 5. Wallet handling (only if amount > 0)
+    let wallet = await Wallet.findOne({ user: userId });
+    if (!wallet) {
+      wallet = await Wallet.create({ user: userId, balance: 0 });
+    }
+
+    if (totalAmount > 0) {
+      if (wallet.balance < totalAmount) {
+        return res.status(400).json({
+          success: false,
+          message: "Insufficient wallet balance for this booking",
+        });
+      }
+
+      wallet.balance -= totalAmount;
+      await wallet.save();
+    }
+
+    // 6. Create transaction record (if amount > 0)
+    let transaction = null;
+    if (totalAmount > 0) {
+      transaction = await Transaction.create({
+        user: userId,
+        type: "booking",
+        amount: totalAmount,
+        status: "completed",
+      });
+    }
+
+    // 7. Create booking record
+    const booking = await Booking.create({
+      user: userId,
+      event: event._id,
+      seats,
+      amountPaid: totalAmount,
+      status: "confirmed",
+    });
+
+    // 8. Reduce internal event seatsAvailable (if used)
+    if (!isExternal && typeof event.seatsAvailable === "number") {
+      event.seatsAvailable -= seats;
+      if (event.seatsAvailable < 0) event.seatsAvailable = 0;
+      await event.save();
+    }
+
+    // 9. Send email (non-blocking)
+    try {
+      const user = await User.findById(userId).select("fullName email");
+      if (user) {
+        await sendEventBookingEmail({
+          user,
+          event,
+          booking,
+          amount: totalAmount,
+        });
+      }
+    } catch (emailErr) {
+      console.error("⚠️ Failed to send event booking email:", emailErr.message);
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: "Booking created successfully",
+      booking,
+      transaction,
+      newBalance: wallet.balance,
+    });
+  } catch (err) {
+    console.error("createBooking error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while creating booking",
+      error: err.message,
+    });
+  }
+};
+
+// Get bookings for the currently authenticated user
+exports.getUserBookings = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const page = parseInt(req.query.page || "1", 10);
+    const limit = parseInt(req.query.limit || "10", 10);
+    const skip = (page - 1) * limit;
+
+    const [total, bookings] = await Promise.all([
+      Booking.countDocuments({ user: userId }),
+      Booking.find({ user: userId })
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+    ]);
+
+    // Collect event IDs to resolve from Event + ExternalEvent
+    const eventIds = bookings.map((b) => b.event).filter(Boolean);
+
+    const [internalEvents, externalEvents] = await Promise.all([
       Event.find({ _id: { $in: eventIds } }).lean(),
       ExternalEvent.find({ _id: { $in: eventIds } }).lean(),
     ]);
 
-    const eventMap = new Map();
-    events.forEach(e => eventMap.set(e._id.toString(), { ...e, source: "internal" }));
-    externalEvents.forEach(e => eventMap.set(e._id.toString(), { ...e, source: "external" }));
+    const internalMap = new Map(internalEvents.map((e) => [String(e._id), e]));
+    const externalMap = new Map(externalEvents.map((e) => [String(e._id), e]));
 
-    let bookings = rawBookings
-      .map(b => {
-        const ev = b.event ? eventMap.get(b.event.toString()) : null;
-        if (!ev) return null;
+    const enriched = bookings.map((b) => {
+      const key = String(b.event);
+      const eventDetails = internalMap.get(key) || externalMap.get(key) || null;
 
-        const bookingObj = {
-          id: b._id,
-          eventTitle: ev.title || "Untitled event",
-          eventDate: ev.date || null,
-          location: ev.location || ev.venue || "",
-          bookingDate: b.createdAt || b.updatedAt || null,
-          seats: b.seats || b.numberOfTickets || 0,
-          amountPaid: b.amountPaid || b.totalAmount || 0,
-          status: b.status || "active",
-          paymentMethod: b.paymentMethod || "wallet",
-        };
-
-        return bookingObj;
-      })
-      .filter(Boolean);
-
-    if (keyword) {
-      const kw = keyword.toLowerCase();
-      bookings = bookings.filter(b =>
-        b.eventTitle.toLowerCase().includes(kw)
-      );
-    }
+      return {
+        ...b,
+        eventDetails,
+      };
+    });
 
     return res.json({
+      success: true,
       total,
-      page: pageNum,
-      limit: limitNum,
-      results: bookings.length,
-      bookings,
+      page,
+      limit,
+      results: enriched.length,
+      bookings: enriched,
     });
   } catch (err) {
     console.error("getUserBookings error:", err);
-    return res.status(500).json({ message: "Server error" });
+    return res.status(500).json({
+      success: false,
+      message: "Server error while fetching bookings",
+      error: err.message,
+    });
   }
 };
 
+/**
+ * PATCH /api/bookings/:id/cancel
+ * - User-initiated cancellation
+ * - Refunds amountPaid to wallet
+ * - Restores seatsAvailable for internal events
+ */
+exports.cancelBooking = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { id } = req.params;
 
+    const booking = await Booking.findById(id);
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found",
+      });
+    }
+
+    if (String(booking.user) !== String(userId)) {
+      return res.status(403).json({
+        success: false,
+        message: "You can only cancel your own bookings",
+      });
+    }
+
+    if (booking.status === "cancelled") {
+      return res.status(400).json({
+        success: false,
+        message: "This booking is already cancelled",
+      });
+    }
+
+    // Optional: You could check event date and disallow cancellation after event date
+
+    // Refund amountPaid to user's wallet (if > 0)
+    let wallet = await Wallet.findOne({ user: userId });
+    if (!wallet) {
+      wallet = await Wallet.create({ user: userId, balance: 0 });
+    }
+
+    if (booking.amountPaid > 0) {
+      wallet.balance += booking.amountPaid;
+      await wallet.save();
+
+      await Transaction.create({
+        user: userId,
+        type: "refund",
+        amount: booking.amountPaid,
+        status: "completed",
+      });
+    }
+
+    // Restore seatsAvailable for INTERNAL events (if event exists as internal)
+    const internalEvent = await Event.findById(booking.event);
+    if (internalEvent && typeof internalEvent.seatsAvailable === "number") {
+      internalEvent.seatsAvailable += booking.seats || 1;
+      await internalEvent.save();
+    }
+
+    booking.status = "cancelled";
+    await booking.save();
+
+    return res.json({
+      success: true,
+      message: "Booking cancelled and refunded successfully",
+      booking,
+      newBalance: wallet.balance,
+    });
+  } catch (error) {
+    console.error("cancelBooking error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to cancel booking",
+      error: error.message,
+    });
+  }
+};

@@ -1,31 +1,247 @@
-const ExternalEvent = require('../models/externalEvent.model');
+// controllers/externalEvent.controller.js
+const ExternalEvent = require("../models/externalEvent.model");
 
-// Helper to calculate commission
-function calculateCommission(price, withAgent) {
-  if (price < 5000) return withAgent ? { type: 'flat', amount: 800 } : { type: 'percent', amount: 1.5 };
-  if (price >= 5000 && price <= 10000) return withAgent ? { type: 'flat', amount: 1000 } : { type: 'flat', amount: 700 };
-  if (price > 20000 && withAgent) return { type: 'percent', amount: 6 };
-  return { type: 'flat', amount: 700 };
+/**
+ * Commission / pricing rules
+ *
+ * Input:
+ *  - ticketPrice (number)
+ *  - withAgent (boolean)
+ *
+ * Output:
+ *  - commissionType: "flat" | "percent" | null
+ *  - commissionAmount: number (flat amount or percent value)
+ *  - platformFeePerTicket: number (actual amount deducted per ticket)
+ *  - organizerNetPerTicket: number (ticketPrice - platformFeePerTicket, never < 0)
+ */
+function calculateCommission(ticketPrice, withAgent) {
+  // Free events: no fee, all zeros
+  if (!ticketPrice || ticketPrice <= 0) {
+    return {
+      commissionType: null,
+      commissionAmount: 0,
+      platformFeePerTicket: 0,
+      organizerNetPerTicket: 0,
+    };
+  }
+
+  let commissionType = "flat";
+  let commissionAmount;
+
+  if (ticketPrice < 5000) {
+    if (withAgent) {
+      commissionType = "flat";
+      commissionAmount = 800;
+    } else {
+      commissionType = "percent";
+      commissionAmount = 1.5;
+    }
+  } else if (ticketPrice >= 5000 && ticketPrice <= 10000) {
+    if (withAgent) {
+      commissionType = "flat";
+      commissionAmount = 1000;
+    } else {
+      commissionType = "flat";
+      commissionAmount = 700;
+    }
+  } else if (ticketPrice > 20000 && withAgent) {
+    commissionType = "percent";
+    commissionAmount = 6;
+  } else {
+    commissionType = "flat";
+    commissionAmount = 700;
+  }
+
+  let platformFeePerTicket;
+  if (commissionType === "flat") {
+    platformFeePerTicket = commissionAmount;
+  } else {
+    platformFeePerTicket = (commissionAmount / 100) * ticketPrice;
+  }
+
+  // Organizer net per ticket cannot go below 0
+  const organizerNetPerTicket = Math.max(ticketPrice - platformFeePerTicket, 0);
+
+  return {
+    commissionType,
+    commissionAmount,
+    platformFeePerTicket,
+    organizerNetPerTicket,
+  };
 }
 
-// Organizer submits new event
+/**
+ * GET /api/external-events/pricing-preview
+ * Query: ticketPrice, withAgent=true|false
+ *
+ * Used by frontend to show pricing breakdown before creating event.
+ */
+exports.getExternalEventPricingPreview = async (req, res) => {
+  try {
+    const { ticketPrice, withAgent } = req.query;
+
+    if (ticketPrice === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: "ticketPrice is required",
+      });
+    }
+
+    const price = Number(ticketPrice);
+    if (Number.isNaN(price) || price < 0) {
+      return res.status(400).json({
+        success: false,
+        message: "ticketPrice must be a non-negative number",
+      });
+    }
+
+    const agentFlag =
+      typeof withAgent === "string"
+        ? withAgent.toLowerCase() === "true"
+        : !!withAgent;
+
+    const breakdown = calculateCommission(price, agentFlag);
+
+    return res.json({
+      success: true,
+      ticketPrice: price,
+      withAgent: agentFlag,
+      ...breakdown,
+    });
+  } catch (error) {
+    console.error("❌ getExternalEventPricingPreview error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to calculate pricing preview",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * POST /api/external-events/create
+ * Body:
+ *  - eventName, date, location, eventType ("free" | "paid")
+ *  - ticketPrice (if paid)
+ *  - withAgent (bool)
+ *  - minAttendees, maxCapacity
+ */
 exports.createExternalEvent = async (req, res) => {
   try {
-    const organizerId = req.user.id;
-    const { eventName, date, location, ticketPrice, eventType, withAgent, minAttendees, maxCapacity, flyerUrl } = req.body;
+    const organizerId = req.organizer && req.organizer._id
+      ? req.organizer._id
+      : req.user && req.user._id
+      ? req.user._id
+      : null;
 
-    const commission = calculateCommission(ticketPrice, withAgent);
+    if (!organizerId) {
+      return res.status(401).json({
+        success: false,
+        message: "Organizer authentication required",
+      });
+    }
 
-    const event = new ExternalEvent({
-      organizerId, eventName, date, location, ticketPrice, eventType,
-      withAgent, minAttendees, maxCapacity, flyerUrl,
-      commissionType: commission.type,
-      commissionAmount: commission.amount
+    const {
+      eventName,
+      date,
+      location,
+      eventType,
+      ticketPrice,
+      withAgent,
+      minAttendees,
+      maxCapacity,
+    } = req.body;
+
+    if (!eventName || !date || !location) {
+      return res.status(400).json({
+        success: false,
+        message: "eventName, date and location are required",
+      });
+    }
+
+    const normalizedEventType = eventType === "free" ? "free" : "paid";
+    const price = normalizedEventType === "free" ? 0 : Number(ticketPrice || 0);
+
+    if (
+      normalizedEventType === "paid" &&
+      (Number.isNaN(price) || price <= 0)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "For paid events, ticketPrice must be greater than 0",
+      });
+    }
+
+    const agentFlag = !!withAgent;
+
+    const pricing = calculateCommission(price, agentFlag);
+
+    const externalEvent = await ExternalEvent.create({
+      organizerId,
+      eventName,
+      date,
+      location,
+      eventType: normalizedEventType,
+      ticketPrice: price,
+      withAgent: agentFlag,
+      minAttendees: minAttendees || 0,
+      maxCapacity: maxCapacity || undefined,
+      commissionType: pricing.commissionType,
+      commissionAmount: pricing.commissionAmount,
+      platformFeePerTicket: pricing.platformFeePerTicket,
+      organizerNetPerTicket: pricing.organizerNetPerTicket,
+      status: "pending",
     });
 
-    await event.save();
-    res.status(201).json({ message: 'Event submitted for review', event });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
+    return res.status(201).json({
+      success: true,
+      message: "External event created and pending approval",
+      event: externalEvent,
+    });
+  } catch (error) {
+    console.error("❌ createExternalEvent error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to create external event",
+      error: error.message,
+    });
+  }
+};
+
+/**
+ * (Optional helper) GET /api/external-events/my
+ * If you already have an endpoint for organizers to list their events,
+ * you can keep it or ignore this. Keeping controller simple here.
+ */
+exports.getMyExternalEvents = async (req, res) => {
+  try {
+    const organizerId = req.organizer && req.organizer._id
+      ? req.organizer._id
+      : req.user && req.user._id
+      ? req.user._id
+      : null;
+
+    if (!organizerId) {
+      return res.status(401).json({
+        success: false,
+        message: "Organizer authentication required",
+      });
+    }
+
+    const events = await ExternalEvent.find({ organizerId }).sort({
+      createdAt: -1,
+    });
+
+    return res.json({
+      success: true,
+      events,
+    });
+  } catch (error) {
+    console.error("❌ getMyExternalEvents error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch external events",
+      error: error.message,
+    });
   }
 };

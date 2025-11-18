@@ -57,6 +57,19 @@ if (!wallet) {
         }
       });
 
+      const {
+  sendWalletTopupSuccessEmail,
+} = require("../services/notification.service");
+
+// ... inside the success block, AFTER wallet has been credited:
+
+await sendWalletTopupSuccessEmail({
+  userId: pendingTopup.userId,
+  amount: pendingTopup.amount,
+  reference: pendingTopup.reference,
+});
+
+
       topup.status = "successful";
       await topup.save();
 
@@ -69,3 +82,4 @@ if (!wallet) {
 
   return res.sendStatus(200);
 };
+
