@@ -1,5 +1,5 @@
 // controllers/hotel.controller.js
-const { amadeusGet, amadeusPost } = require("../config/amadeus");
+const { amadeusGet, amadeusPost, resetAmadeusToken } = require("../utils/amadeus");
 const Wallet = require("../models/wallet.model");
 const Transaction = require("../models/transaction.model");
 const HotelBooking = require("../models/hotelBooking.model");
@@ -29,12 +29,13 @@ exports.searchHotels = async (req, res) => {
       radius,
       radiusUnit,
       paymentPolicy,
-      includeClosed = false,
+      includeClosed,
       bestRateOnly,
       sort,
       pageLimit = 20,
     } = req.query;
 
+    // 1. Required dates
     if (!checkInDate || !checkOutDate) {
       return res.status(400).json({
         success: false,
@@ -42,21 +43,33 @@ exports.searchHotels = async (req, res) => {
       });
     }
 
+    // 2. Build base params for /v3/shopping/hotel-offers
     const params = {
       checkInDate,
       checkOutDate,
-      adults,
-      roomQuantity,
-      pageLimit,
+      adults: Number(adults),
+      roomQuantity: Number(roomQuantity),
+      pageLimit: Number(pageLimit),
     };
 
+    // 3. Get hotelIds first (either by city or lat/long)
+    let hotelRef;
+
     if (cityCode) {
-      params.cityCode = cityCode;
+      hotelRef = await amadeusGet(
+        "/v1/reference-data/locations/hotels/by-city",
+        { cityCode }
+      );
     } else if (latitude && longitude) {
-      params.latitude = latitude;
-      params.longitude = longitude;
-      if (radius) params.radius = radius;
-      if (radiusUnit) params.radiusUnit = radiusUnit;
+      hotelRef = await amadeusGet(
+        "/v1/reference-data/locations/hotels/by-geocode",
+        {
+          latitude,
+          longitude,
+          radius: radius || 10,
+          radiusUnit: radiusUnit || "KM",
+        }
+      );
     } else {
       return res.status(400).json({
         success: false,
@@ -64,18 +77,70 @@ exports.searchHotels = async (req, res) => {
       });
     }
 
+    // hotelRef should look like { data: [ { hotelId, ... }, ... ] }
+    const hotelsArray = Array.isArray(hotelRef?.data) ? hotelRef.data : [];
+
+    if (!hotelsArray.length) {
+      return res.status(404).json({
+        success: false,
+        message:
+          "No hotels found for the selected location (Amadeus sandbox might not have data here).",
+        meta: {
+          cityCode: cityCode || null,
+          latitude: latitude || null,
+          longitude: longitude || null,
+        },
+        data: hotelRef, // so you can see what Amadeus actually returned
+      });
+    }
+
+    const hotelIds = hotelsArray
+      .map((h) => h.hotelId)
+      .filter(Boolean)
+      .slice(0, 50); // safety limit
+
+    params.hotelIds = hotelIds.join(",");
+
+    // 4. Optional filters
     if (currencyCode) params.currencyCode = currencyCode;
     if (paymentPolicy) params.paymentPolicy = paymentPolicy;
-    if (includeClosed) params.includeClosed = includeClosed;
-    if (bestRateOnly) params.bestRateOnly = bestRateOnly;
+    if (typeof includeClosed !== "undefined")
+      params.includeClosed = includeClosed === "true";
+    if (typeof bestRateOnly !== "undefined")
+      params.bestRateOnly = bestRateOnly === "true";
     if (sort) params.sort = sort;
 
-    const data = await amadeusGet("/v3/shopping/hotel-offers", params);
+    // 5. Fetch offers
+    const offers = await amadeusGet("/v3/shopping/hotel-offers", params);
+
+    // Amadeus normally returns { data: [...], meta: {...}, dictionaries: {...} }
+    const offersArray = Array.isArray(offers?.data) ? offers.data : [];
+
+    if (!offersArray.length) {
+      return res.status(404).json({
+        success: false,
+        message:
+          "No hotel offers found for these dates/filters. Try different dates or another city (sandbox is limited).",
+        meta: {
+          cityCode: cityCode || null,
+          checkInDate,
+          checkOutDate,
+          hotelIds,
+        },
+        data: offers, // raw Amadeus response
+      });
+    }
 
     return res.json({
       success: true,
       message: "Hotels fetched successfully",
-      data,
+      meta: {
+        cityCode: cityCode || null,
+        checkInDate,
+        checkOutDate,
+        hotelIds,
+      },
+      data: offers, // keep full payload so frontend can pick what it likes
     });
   } catch (error) {
     console.error("❌ searchHotels error:", error.response?.data || error);
@@ -87,177 +152,263 @@ exports.searchHotels = async (req, res) => {
   }
 };
 
+exports.getHotelOffers = async (req, res) => {
+  try {
+    const { hotelIds, checkInDate, checkOutDate, adults = 1 } = req.query;
+
+    if (!hotelIds || !checkInDate || !checkOutDate) {
+      return res.status(400).json({
+        success: false,
+        message: "hotelIds, checkInDate and checkOutDate are required",
+      });
+    }
+
+    const params = {
+      hotelIds,
+      checkInDate,
+      checkOutDate,
+      adults,
+      roomQuantity: 1,
+      bestRateOnly: true,
+    };
+
+    const data = await amadeusGet("/v3/shopping/hotel-offers", params);
+
+    return res.json({
+      success: true,
+      message: "Hotel offers fetched successfully",
+      data,
+    });
+  } catch (error) {
+    console.error("❌ getHotelOffers error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch hotel offers",
+      error,
+    });
+  }
+};
+
+/**
+ * GET /api/hotels/offer/:offerId
+ * Confirm a single offer (fresh details)
+ */
+exports.getHotelOffer = async (req, res) => {
+  try {
+    const { offerId } = req.params;
+
+    if (!offerId) {
+      return res.status(400).json({
+        success: false,
+        message: "offerId is required",
+      });
+    }
+
+    const data = await amadeusGet(`/v3/shopping/hotel-offers/${offerId}`);
+
+    return res.json({
+      success: true,
+      message: "Hotel offer fetched successfully",
+      data,
+    });
+  } catch (error) {
+    console.error("❌ getHotelOffer error:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to fetch hotel offer",
+      error,
+    });
+  }
+};
+
 /**
  * POST /api/hotels/book
  * Body: { hotelOffer, guests }
  */
 exports.bookHotel = async (req, res) => {
   try {
-    const user = req.user;
-    const { hotelOffer, guests } = req.body;
+    const { guest, guests } = req.body;
 
-    if (!hotelOffer || !hotelOffer.price || !hotelOffer.price.total) {
-      return res.status(400).json({
-        success: false,
-        message: "hotelOffer with price.total is required",
-      });
-    }
+    // 💡 Try multiple places to find the offerId
+    let offerId =
+      req.body.offerId ||
+      req.body.hotelOfferId ||
+      req.body.data?.offerId ||
+      req.body.data?.roomAssociations?.[0]?.hotelOfferId;
 
-    if (!Array.isArray(guests) || guests.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: "At least one guest is required",
-      });
-    }
-
-    const totalAmount = parseFloat(hotelOffer.price.total);
-    const currency = hotelOffer.price.currency || "USD";
-
-    if (Number.isNaN(totalAmount) || totalAmount <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid hotel price from Amadeus",
-      });
-    }
-
-    // Ensure wallet exists
-    let wallet = await Wallet.findOne({ user: user._id });
-    if (!wallet) {
-      wallet = await Wallet.create({ user: user._id, balance: 0 });
-    }
-
-    if (wallet.balance < totalAmount) {
-      return res.status(400).json({
-        success: false,
-        message: "Insufficient wallet balance for this hotel booking",
-      });
-    }
-
-    // Deduct wallet balance
-    wallet.balance -= totalAmount;
-    await wallet.save();
-
-    // Internal transaction
-    let txn = await Transaction.create({
-      user: user._id,
-      type: "booking",
-      amount: totalAmount,
-      status: "pending",
-      refCode: createRefCode("HTB"),
-    });
-
-    const offerId = hotelOffer.id;
     if (!offerId) {
-      wallet.balance += totalAmount;
-      await wallet.save();
-      txn.status = "failed";
-      await txn.save();
-
       return res.status(400).json({
         success: false,
-        message: "hotelOffer.id is required (offerId from Amadeus)",
+        message: "offerId is required",
       });
     }
 
-    const bookingPayload = {
+    // Normalise guest(s)
+    let guestArray = [];
+
+    if (Array.isArray(guests) && guests.length > 0) {
+      guestArray = guests;
+    } else if (guest && typeof guest === "object") {
+      guestArray = [guest];
+    } else {
+      // fallback (shouldn't normally happen in real flow)
+      guestArray = [
+        {
+          title: "MR",
+          firstName: "John",
+          lastName: "Doe",
+          phone: "+2348012345678",
+          email: "test@example.com",
+        },
+      ];
+    }
+
+    const normalizedGuests = guestArray.map((g, idx) => ({
+      tid: idx + 1,
+      title: g.title || g.name?.title || "MR",
+      firstName: g.firstName || g.name?.firstName || "John",
+      lastName: g.lastName || g.name?.lastName || "Doe",
+      phone: g.phone || g.contact?.phone || "+2348012345678",
+      email: g.email || g.contact?.email || "test@example.com",
+    }));
+
+    const primaryGuest = normalizedGuests[0];
+
+    // ✅ Correct v2 Hotel Orders payload — data MUST be an OBJECT, not ARRAY
+    const payload = {
       data: {
-        offerId,
-        guests,
+        type: "hotel-order",
+        guests: normalizedGuests,
+        travelAgent: {
+          contact: {
+            email: primaryGuest.email,
+          },
+        },
+        roomAssociations: [
+          {
+            guestReferences: normalizedGuests.map((g) => ({
+              guestReference: String(g.tid),
+            })),
+            hotelOfferId: offerId,
+          },
+        ],
+        payment: {
+          method: "CREDIT_CARD",
+          paymentCard: {
+            paymentCardInfo: {
+              vendorCode: "VI",
+              cardNumber: "4111111111111111", // test card
+              expiryDate: "2026-12",
+              holderName:
+                (
+                  (primaryGuest.firstName || "") +
+                  " " +
+                  (primaryGuest.lastName || "")
+                )
+                  .trim()
+                  .toUpperCase() || "TRIPPERS GUEST",
+            },
+          },
+        },
       },
     };
 
-    let amadeusBooking;
+    console.log(
+      "📨 Amadeus hotel booking payload:",
+      JSON.stringify(payload, null, 2)
+    );
+
+    let amadeusResponse;
+
+    // 🔁 Handle 401 once by resetting token
     try {
-      amadeusBooking = await amadeusPost(
-        "/v1/booking/hotel-bookings",
-        bookingPayload
+      amadeusResponse = await amadeusPost(
+        "/v2/booking/hotel-orders",
+        payload
       );
-    } catch (amadeusError) {
-      console.error(
-        "❌ Amadeus hotel booking error:",
-        amadeusError.response?.data || amadeusError
-      );
+    } catch (err) {
+      const status =
+        err?.response?.data?.errors?.[0]?.status ||
+        err?.errors?.[0]?.status ||
+        err?.status;
 
-      // Refund wallet
-      wallet.balance += totalAmount;
-      await wallet.save();
+      if (status === 401) {
+        console.log(
+          "🔁 Amadeus returned 401 for hotel booking, resetting token and retrying..."
+        );
+        resetAmadeusToken();
+        amadeusResponse = await amadeusPost(
+          "/v2/booking/hotel-orders",
+          payload
+        );
+      } else {
+        console.error("❌ Amadeus POST error:", err.response?.data || err);
+        throw err;
+      }
+    }
 
-      txn.status = "failed";
-      await txn.save();
-
-      return res.status(502).json({
+    if (!amadeusResponse || !amadeusResponse.data) {
+      return res.status(500).json({
         success: false,
-        message: "Failed to complete hotel booking with Amadeus",
-        error: amadeusError.response?.data || amadeusError.message,
+        message:
+          "No booking data returned from Amadeus. Please try again later.",
       });
     }
 
-    txn.status = "completed";
-    await txn.save();
+    const orderData = amadeusResponse.data;
 
-    const bookingData = amadeusBooking?.data || {};
-    const hotelName =
-      hotelOffer.hotel?.name || hotelOffer.hotelName || "Unknown Hotel";
-    const cityCode =
-      hotelOffer.hotel?.cityCode || hotelOffer.cityCode || null;
-    const hotelId =
-      hotelOffer.hotel?.hotelId || hotelOffer.hotelId || offerId;
+    // v2 response shape: data.hotelBookings[0].hotelOffer.price.total, etc.
+    const primaryBooking = orderData.hotelBookings?.[0] || {};
+    const hotel = primaryBooking.hotel || {};
+    const hotelOffer = primaryBooking.hotelOffer || {};
+    const price = hotelOffer.price || {};
 
-    const checkInDate =
-      hotelOffer.checkInDate ||
-      hotelOffer.stay?.checkInDate ||
-      hotelOffer.checkIn ||
-      null;
-    const checkOutDate =
-      hotelOffer.checkOutDate ||
-      hotelOffer.stay?.checkOutDate ||
-      hotelOffer.checkOut ||
-      null;
+    const totalAmount = parseFloat(
+      price.total || price.sellingTotal || "0"
+    );
 
     const hotelBooking = await HotelBooking.create({
-      user: user._id,
-      amadeusBookingId: bookingData.id || null,
-      hotelName,
-      hotelId,
-      cityCode,
-      checkInDate,
-      checkOutDate,
+      user: req.user._id,
+      amadeusOrderId: orderData.id,
+      hotelId: hotel.hotelId || null,
+      cityCode: hotel.address?.cityName || null,
+      checkInDate: hotelOffer.checkInDate || null,
+      checkOutDate: hotelOffer.checkOutDate || null,
       totalAmount,
-      currency,
-      status: "confirmed",
-      guestsCount: guests.length,
-      rawOffer: hotelOffer,
-      rawBooking: bookingData,
+      currency: price.currency || "EUR",
+      status: (primaryBooking.bookingStatus || "CONFIRMED").toLowerCase(),
+      rawOffer: orderData,
     });
 
-    // 🔔 Email (non-blocking)
-    try {
-      const freshUser = await User.findById(user._id).select(
-        "email fullName"
-      );
-      await sendHotelBookingEmail({
-        user: freshUser || user,
-        hotelBooking,
-      });
-    } catch (err) {
-      console.error("⚠️ Failed to trigger hotel booking email:", err.message);
-    }
-
-    return res.status(201).json({
+    return res.json({
       success: true,
       message: "Hotel booked successfully",
       booking: hotelBooking,
-      amadeusBooking,
+      amadeusOrder: amadeusResponse,
     });
   } catch (error) {
-    console.error("❌ bookHotel error:", error);
+    console.error("❌ bookHotel error:", error?.response?.data || error);
+
+    const providerErrors =
+      error?.response?.data?.errors || error?.errors || null;
+
+    if (providerErrors) {
+      const first = providerErrors[0];
+      return res.status(first?.status || 500).json({
+        success: false,
+        message: first?.detail || "Failed to book hotel",
+        error: providerErrors,
+      });
+    }
+
     return res.status(500).json({
       success: false,
       message: "Failed to book hotel",
-      error: error.message,
+      error: error.message || error,
     });
   }
 };
+
 
 /**
  * GET /api/hotels/my-bookings

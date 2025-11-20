@@ -8,7 +8,7 @@ const transactionSchema = new mongoose.Schema({
     required: true
   },
   amount: { type: Number, required: true },
-  status: { type: String, enum: ['pending', 'completed', 'declined'], default: 'completed' },
+  status: { type: String, enum: ['pending', 'completed', 'declined', 'failed'], default: 'completed' },
   refCode: { type: String, default: () => `TXN${Date.now()}` },
   createdAt: { type: Date, default: Date.now }
 });
