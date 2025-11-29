@@ -4,9 +4,7 @@ const Wallet = require("../models/wallet.model");
 const Transaction = require("../models/transaction.model");
 const HotelBooking = require("../models/hotelBooking.model");
 const User = require("../models/user.model");
-const {
-  sendHotelBookingEmail,
-} = require("../services/notification.service");
+const { sendHotelBookingEmail } = require("../services/notification.service");
 
 function createRefCode(prefix = "HTB") {
   return `${prefix}${Date.now()}${Math.floor(Math.random() * 1000)}`;
@@ -223,19 +221,14 @@ exports.getHotelOffer = async (req, res) => {
 
 /**
  * POST /api/hotels/book
- * Body: { hotelOffer, guests }
+ * Body: { offerId, guest }
  */
 exports.bookHotel = async (req, res) => {
   try {
-    const { guest, guests } = req.body;
+    const { offerId, guest, checkInDate, checkOutDate } = req.body;
+    const userId = req.user._id;
 
-    // 💡 Try multiple places to find the offerId
-    let offerId =
-      req.body.offerId ||
-      req.body.hotelOfferId ||
-      req.body.data?.offerId ||
-      req.body.data?.roomAssociations?.[0]?.hotelOfferId;
-
+    // 1. Basic validation
     if (!offerId) {
       return res.status(400).json({
         success: false,
@@ -243,52 +236,51 @@ exports.bookHotel = async (req, res) => {
       });
     }
 
-    // Normalise guest(s)
-    let guestArray = [];
-
-    if (Array.isArray(guests) && guests.length > 0) {
-      guestArray = guests;
-    } else if (guest && typeof guest === "object") {
-      guestArray = [guest];
-    } else {
-      // fallback (shouldn't normally happen in real flow)
-      guestArray = [
-        {
-          title: "MR",
-          firstName: "John",
-          lastName: "Doe",
-          phone: "+2348012345678",
-          email: "test@example.com",
-        },
-      ];
+    if (!checkInDate || !checkOutDate) {
+      return res.status(400).json({
+        success: false,
+        message: "checkInDate and checkOutDate are required",
+      });
     }
 
-    const normalizedGuests = guestArray.map((g, idx) => ({
-      tid: idx + 1,
-      title: g.title || g.name?.title || "MR",
-      firstName: g.firstName || g.name?.firstName || "John",
-      lastName: g.lastName || g.name?.lastName || "Doe",
-      phone: g.phone || g.contact?.phone || "+2348012345678",
-      email: g.email || g.contact?.email || "test@example.com",
-    }));
+    if (guest && typeof guest !== "object") {
+      return res.status(400).json({
+        success: false,
+        message: "guest must be an object if provided",
+      });
+    }
 
-    const primaryGuest = normalizedGuests[0];
+    // 2. Normalize guest data (fallbacks for sandbox)
+    const normalizedGuest = {
+      title: guest?.title || "MR",
+      firstName: guest?.firstName || "John",
+      lastName: guest?.lastName || "Doe",
+      phone: guest?.phone || "+2348012345678",
+      email: guest?.email || "test@example.com",
+    };
 
-    // ✅ Correct v2 Hotel Orders payload — data MUST be an OBJECT, not ARRAY
+    // 3. Build Amadeus payload (v2 /booking/hotel-orders)
     const payload = {
       data: {
         type: "hotel-order",
-        guests: normalizedGuests,
+        guests: [
+          {
+            tid: 1,
+            title: normalizedGuest.title,
+            firstName: normalizedGuest.firstName,
+            lastName: normalizedGuest.lastName,
+            phone: normalizedGuest.phone,
+            email: normalizedGuest.email,
+          },
+        ],
         travelAgent: {
           contact: {
-            email: primaryGuest.email,
+            email: normalizedGuest.email,
           },
         },
         roomAssociations: [
           {
-            guestReferences: normalizedGuests.map((g) => ({
-              guestReference: String(g.tid),
-            })),
+            guestReferences: [{ guestReference: "1" }],
             hotelOfferId: offerId,
           },
         ],
@@ -297,16 +289,9 @@ exports.bookHotel = async (req, res) => {
           paymentCard: {
             paymentCardInfo: {
               vendorCode: "VI",
-              cardNumber: "4111111111111111", // test card
+              cardNumber: "4111111111111111", // Amadeus test card
               expiryDate: "2026-12",
-              holderName:
-                (
-                  (primaryGuest.firstName || "") +
-                  " " +
-                  (primaryGuest.lastName || "")
-                )
-                  .trim()
-                  .toUpperCase() || "TRIPPERS GUEST",
+              holderName: `${normalizedGuest.firstName} ${normalizedGuest.lastName}`.toUpperCase(),
             },
           },
         },
@@ -318,21 +303,15 @@ exports.bookHotel = async (req, res) => {
       JSON.stringify(payload, null, 2)
     );
 
+    // 4. Call Amadeus (with 401 retry)
     let amadeusResponse;
 
-    // 🔁 Handle 401 once by resetting token
     try {
-      amadeusResponse = await amadeusPost(
-        "/v2/booking/hotel-orders",
-        payload
-      );
+      amadeusResponse = await amadeusPost("/v2/booking/hotel-orders", payload);
     } catch (err) {
-      const status =
-        err?.response?.data?.errors?.[0]?.status ||
-        err?.errors?.[0]?.status ||
-        err?.status;
+      const first = Array.isArray(err?.errors) ? err.errors[0] : null;
 
-      if (status === 401) {
+      if (first?.status === 401) {
         console.log(
           "🔁 Amadeus returned 401 for hotel booking, resetting token and retrying..."
         );
@@ -341,8 +320,15 @@ exports.bookHotel = async (req, res) => {
           "/v2/booking/hotel-orders",
           payload
         );
+      } else if (first?.code === 38189) {
+        // Amadeus internal wahala
+        return res.status(502).json({
+          success: false,
+          message:
+            "We couldn't complete this hotel booking right now due to an issue with our provider. Please try another hotel or try again later.",
+          providerError: err,
+        });
       } else {
-        console.error("❌ Amadeus POST error:", err.response?.data || err);
         throw err;
       }
     }
@@ -356,55 +342,61 @@ exports.bookHotel = async (req, res) => {
     }
 
     const orderData = amadeusResponse.data;
+    const booking0 = orderData?.hotelBookings?.[0];
+    const hotelOffer = booking0?.hotelOffer;
 
-    // v2 response shape: data.hotelBookings[0].hotelOffer.price.total, etc.
-    const primaryBooking = orderData.hotelBookings?.[0] || {};
-    const hotel = primaryBooking.hotel || {};
-    const hotelOffer = primaryBooking.hotelOffer || {};
-    const price = hotelOffer.price || {};
-
-    const totalAmount = parseFloat(
-      price.total || price.sellingTotal || "0"
-    );
-
+    // 5. Save booking to DB
     const hotelBooking = await HotelBooking.create({
-      user: req.user._id,
+      user: userId,
       amadeusOrderId: orderData.id,
-      hotelId: hotel.hotelId || null,
-      cityCode: hotel.address?.cityName || null,
-      checkInDate: hotelOffer.checkInDate || null,
-      checkOutDate: hotelOffer.checkOutDate || null,
-      totalAmount,
-      currency: price.currency || "EUR",
-      status: (primaryBooking.bookingStatus || "CONFIRMED").toLowerCase(),
-      rawOffer: orderData,
+      hotelOfferId: offerId,
+      hotelId: booking0?.hotel?.hotelId || null,
+      cityCode: booking0?.hotel?.cityCode || null,
+      checkInDate: hotelOffer?.checkInDate || checkInDate,
+      checkOutDate: hotelOffer?.checkOutDate || checkOutDate,
+      totalAmount: parseFloat(hotelOffer?.price?.total || "0"),
+      currency: hotelOffer?.price?.currency || "EUR",
+      status: (booking0?.bookingStatus || "CONFIRMED").toLowerCase(),
+      guestsCount: Array.isArray(orderData?.guests)
+        ? orderData.guests.length
+        : 1,
+      rawOrder: orderData,
     });
 
-    return res.json({
+    // 6. Send email (fire-and-forget)
+    try {
+      const user = await User.findById(userId).select("email fullName");
+      if (user && user.email) {
+        console.log(
+          "🔔 Triggering hotel booking email for",
+          user.email,
+          "booking",
+          hotelBooking._id
+        );
+        await sendHotelBookingEmail({ user, hotelBooking });
+      } else {
+        console.warn(
+          "⚠️ Hotel booking email not sent: user or user.email missing"
+        );
+      }
+    } catch (mailErr) {
+      console.error("⚠️ Failed to send hotel booking email:", mailErr);
+      // don't fail the request because of email
+    }
+
+    // 7. Response
+    return res.status(201).json({
       success: true,
       message: "Hotel booked successfully",
       booking: hotelBooking,
       amadeusOrder: amadeusResponse,
     });
   } catch (error) {
-    console.error("❌ bookHotel error:", error?.response?.data || error);
-
-    const providerErrors =
-      error?.response?.data?.errors || error?.errors || null;
-
-    if (providerErrors) {
-      const first = providerErrors[0];
-      return res.status(first?.status || 500).json({
-        success: false,
-        message: first?.detail || "Failed to book hotel",
-        error: providerErrors,
-      });
-    }
-
+    console.error("❌ bookHotel error:", error);
     return res.status(500).json({
       success: false,
       message: "Failed to book hotel",
-      error: error.message || error,
+      error: error.errors || error.message || error,
     });
   }
 };

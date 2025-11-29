@@ -113,27 +113,50 @@ exports.sendHotelBookingEmail = async ({ user, hotelBooking }) => {
   try {
     if (!user?.email) return;
 
+    const rawOrder = hotelBooking.rawOrder || {};
+    const booking0 = Array.isArray(rawOrder.hotelBookings)
+      ? rawOrder.hotelBookings[0]
+      : rawOrder.hotelBookings || {};
+    const offer = booking0?.hotelOffer || {};
+    const hotel = booking0?.hotel || {};
+
+    const hotelName =
+      hotelBooking.hotelName || hotel.name || hotel.hotelName || "N/A";
+    const city =
+      hotelBooking.cityCode ||
+      hotel.cityCode ||
+      hotel.address?.cityName ||
+      "N/A";
+
     const subject = "Your hotel booking is confirmed";
     const html = `
       <p>Hi ${user.fullName || "there"},</p>
-      <p>Your hotel booking has been confirmed.</p>
-      <p><strong>Hotel:</strong> ${hotelBooking.hotelName || "N/A"}</p>
-      <p><strong>City:</strong> ${hotelBooking.cityCode || "N/A"}</p>
-      <p><strong>Check-in:</strong> ${hotelBooking.checkInDate || "N/A"}</p>
-      <p><strong>Check-out:</strong> ${hotelBooking.checkOutDate || "N/A"}</p>
+      <p>Your hotel booking has been confirmed 🎉.</p>
+      <p><strong>Hotel:</strong> ${hotelName}</p>
+      <p><strong>City:</strong> ${city}</p>
+      <p><strong>Check-in:</strong> ${
+        hotelBooking.checkInDate || offer.checkInDate || "N/A"
+      }</p>
+      <p><strong>Check-out:</strong> ${
+        hotelBooking.checkOutDate || offer.checkOutDate || "N/A"
+      }</p>
       <p><strong>Guests:</strong> ${hotelBooking.guestsCount || 1}</p>
-      <p><strong>Amount Paid:</strong> ${hotelBooking.totalAmount} ${
+      <p><strong>Amount:</strong> ${hotelBooking.totalAmount} ${
       hotelBooking.currency
     }</p>
       <p>You can see this booking anytime in your Trippers dashboard.</p>
       <p>Enjoy your stay 🏨</p>
     `;
 
+    console.log(
+      `📧 Sending hotel booking email to ${user.email} for booking ${hotelBooking._id}`
+    );
     await safeSendEmail({ to: user.email, subject, html });
   } catch (err) {
     console.error("❌ sendHotelBookingEmail error:", err.message);
   }
 };
+
 
 /**
  * Tour booking success (Personalized Tourism)

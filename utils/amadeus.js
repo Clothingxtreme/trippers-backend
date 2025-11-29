@@ -8,20 +8,16 @@ const {
   AMADEUS_BASE_URL,
 } = process.env;
 
+const BASE_URL = AMADEUS_BASE_URL || "https://test.api.amadeus.com";
+
 if (!AMADEUS_CLIENT_ID || !AMADEUS_CLIENT_SECRET) {
   console.warn(
     "⚠️ Amadeus credentials are not set. Please add AMADEUS_CLIENT_ID and AMADEUS_CLIENT_SECRET to your .env file."
   );
 }
 
-// Prefer explicit AMADEUS_BASE_URL, otherwise pick by env
-const BASE_URL =
-  AMADEUS_BASE_URL ||
-  (AMADEUS_ENV === "production"
-    ? "https://api.amadeus.com"
-    : "https://test.api.amadeus.com");
-
-let tokenCache = {
+// Simple in-memory token cache
+const tokenCache = {
   accessToken: null,
   expiresAt: 0,
 };
@@ -32,20 +28,23 @@ function resetAmadeusToken() {
 }
 
 /**
- * Get a valid OAuth2 token for Amadeus.
- * It caches the token until ~60s before expiry.
+ * Get (and cache) an Amadeus access token.
  */
 async function getAccessToken(forceRefresh = false) {
-  const now = Date.now();
-  if (
-    !forceRefresh &&
-    tokenCache.accessToken &&
-    tokenCache.expiresAt - 60_000 > now
-  ) {
-    return tokenCache.accessToken;
-  }
-
   try {
+    const now = Date.now();
+
+    // reuse token if still valid and not forcing refresh
+    if (
+      !forceRefresh &&
+      tokenCache.accessToken &&
+      tokenCache.expiresAt > now + 30_000
+    ) {
+      return tokenCache.accessToken;
+    }
+
+    console.log("🔐 AMADEUS_BASE_URL:", BASE_URL);
+
     const body = new URLSearchParams({
       grant_type: "client_credentials",
       client_id: AMADEUS_CLIENT_ID,
@@ -63,8 +62,7 @@ async function getAccessToken(forceRefresh = false) {
     );
 
     const { access_token, expires_in } = res.data || {};
-    console.log("🔐 AMADEUS_BASE_URL:", AMADEUS_BASE_URL);
-    console.log("🔐 AMADEUS hotel access token:", access_token);
+
     if (!access_token) {
       throw new Error(
         "Amadeus token response did not contain access_token: " +
@@ -73,7 +71,7 @@ async function getAccessToken(forceRefresh = false) {
     }
 
     tokenCache.accessToken = access_token;
-    tokenCache.expiresAt = Date.now() + (expires_in || 1800) * 1000;
+    tokenCache.expiresAt = now + (expires_in || 1800) * 1000;
 
     console.log(
       `✅ Amadeus access token fetched. Expires in ${expires_in} seconds.`
@@ -94,58 +92,61 @@ async function getAccessToken(forceRefresh = false) {
   }
 }
 
+/**
+ * Generic Amadeus GET helper
+ */
 async function amadeusGet(path, params = {}, options = {}) {
-  const token = await getAccessToken(options.forceRefreshToken);
-
   try {
-    const res = await axios.get(`${BASE_URL}${path}`, {
+    const token = await getAccessToken();
+    const url = path.startsWith("http") ? path : `${BASE_URL}${path}`;
+
+    const res = await axios.get(url, {
+      ...options,
       params,
       headers: {
         Authorization: `Bearer ${token}`,
+        Accept: "application/json",
+        ...(options.headers || {}),
       },
     });
 
     return res.data;
   } catch (error) {
-    // If token invalid/expired, reset and retry ONCE
-    if (error.response?.status === 401 && !options._retried) {
-      console.warn("⚠️ Amadeus GET 401 — retrying once with fresh token");
-      resetAmadeusToken();
-      return amadeusGet(path, params, { ...options, _retried: true });
-    }
+    const body = error.response?.data;
 
-    console.error(
-      "❌ Amadeus GET error:",
-      error.response?.data || error.message
-    );
-    throw error.response?.data || error;
+    console.error("❌ Amadeus GET error:", body || error.message);
+
+    // bubble up provider error object if present
+    throw body || error;
   }
 }
 
+/**
+ * Generic Amadeus POST helper
+ */
 async function amadeusPost(path, data = {}, options = {}) {
-  const token = await getAccessToken(options.forceRefreshToken);
-
   try {
-    const res = await axios.post(`${BASE_URL}${path}`, data, {
+    const token = await getAccessToken();
+    const url = path.startsWith("http") ? path : `${BASE_URL}${path}`;
+
+    const res = await axios.post(url, data, {
+      ...options,
       headers: {
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
+        Accept: "application/json",
+        ...(options.headers || {}),
       },
     });
 
     return res.data;
   } catch (error) {
-    if (error.response?.status === 401 && !options._retried) {
-      console.warn("⚠️ Amadeus POST 401 — retrying once with fresh token");
-      resetAmadeusToken();
-      return amadeusPost(path, data, { ...options, _retried: true });
-    }
+    const body = error.response?.data;
 
-    console.error(
-      "❌ Amadeus POST error:",
-      error.response?.data || error.message
-    );
-    throw error.response?.data || error;
+    console.error("❌ Amadeus POST error:", body || error.message);
+
+    // bubble up provider error object if present
+    throw body || error;
   }
 }
 
