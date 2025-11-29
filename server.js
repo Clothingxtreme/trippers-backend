@@ -14,6 +14,7 @@ const allowedOrigins = [
   'http://127.0.0.1:5173',
   'http://127.0.0.1:8080',
   'http://v0-trippers-by-bidaymi-ama.vercel.app',
+  'https://trippers-tau.vercel.app',
   process.env.CLIENT_URL, // for cors and frontend guy Joseph
 ];
 
