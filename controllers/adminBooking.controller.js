@@ -105,23 +105,26 @@ exports.cancelEventBookingAdmin = async (req, res) => {
     }
 
     const userId = booking.user;
+    let wallet = null;
 
-    // Refund amountPaid to user's wallet (if > 0)
-    let wallet = await Wallet.findOne({ user: userId });
-    if (!wallet) {
-      wallet = await Wallet.create({ user: userId, balance: 0 });
-    }
+    // Refund amountPaid to user's wallet (if > 0) – only for normal user bookings
+    if (userId) {
+      wallet = await Wallet.findOne({ user: userId });
+      if (!wallet) {
+        wallet = await Wallet.create({ user: userId, balance: 0 });
+      }
 
-    if (booking.amountPaid > 0) {
-      wallet.balance += booking.amountPaid;
-      await wallet.save();
+      if (booking.amountPaid > 0) {
+        wallet.balance += booking.amountPaid;
+        await wallet.save();
 
-      await Transaction.create({
-        user: userId,
-        type: "refund",
-        amount: booking.amountPaid,
-        status: "completed",
-      });
+        await Transaction.create({
+          user: userId,
+          type: "refund",
+          amount: booking.amountPaid,
+          status: "completed",
+        });
+      }
     }
 
     // Restore seatsAvailable for INTERNAL events (if exists)
@@ -138,7 +141,7 @@ exports.cancelEventBookingAdmin = async (req, res) => {
       success: true,
       message: "Booking cancelled and refunded successfully by admin",
       booking,
-      newBalance: wallet.balance,
+      newBalance: wallet ? wallet.balance : undefined,
     });
   } catch (error) {
     console.error("❌ cancelEventBookingAdmin error:", error);

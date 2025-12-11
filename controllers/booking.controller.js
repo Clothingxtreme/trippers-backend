@@ -154,7 +154,10 @@ exports.createBooking = async (req, res) => {
         });
       }
     } catch (emailErr) {
-      console.error("⚠️ Failed to send event booking email:", emailErr.message);
+      console.error(
+        "⚠️ Failed to send event booking email:",
+        emailErr.message
+      );
     }
 
     return res.status(201).json({
@@ -169,6 +172,151 @@ exports.createBooking = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Server error while creating booking",
+      error: err.message,
+    });
+  }
+};
+
+// Public guest booking endpoint (no authentication / wallet required)
+exports.createGuestBooking = async (req, res) => {
+  try {
+    const { eventId, numberOfSeats, customerName, customerEmail } = req.body;
+
+    // 1. Validate input
+    if (
+      !eventId ||
+      !numberOfSeats ||
+      isNaN(numberOfSeats) ||
+      Number(numberOfSeats) < 1 ||
+      !customerName ||
+      !customerEmail
+    ) {
+      return res.status(400).json({
+        success: false,
+        message:
+          "eventId, numberOfSeats, customerName and customerEmail are required",
+      });
+    }
+
+    const seats = parseInt(numberOfSeats, 10);
+
+    // 2. Get event (internal first, then external)
+    let event = await Event.findById(eventId);
+    let isExternal = false;
+
+    if (!event) {
+      event = await ExternalEvent.findById(eventId);
+      isExternal = true;
+    }
+
+    if (!event) {
+      return res.status(404).json({
+        success: false,
+        message: "Event not found",
+      });
+    }
+
+    // 3. Check status + capacity rules
+    if (!isExternal) {
+      // Internal event
+      if (event.status !== "active") {
+        return res.status(403).json({
+          success: false,
+          message: "Event is not open for booking",
+        });
+      }
+
+      if (typeof event.seatsAvailable === "number") {
+        if (event.seatsAvailable < seats) {
+          return res.status(400).json({
+            success: false,
+            message: "Not enough seats available for this event",
+          });
+        }
+      }
+    } else {
+      // External event
+      if (event.status !== "approved") {
+        return res.status(403).json({
+          success: false,
+          message: "External event is not approved for booking",
+        });
+      }
+
+      if (typeof event.maxCapacity === "number" && event.maxCapacity > 0) {
+        if (seats > event.maxCapacity) {
+          return res.status(400).json({
+            success: false,
+            message:
+              "Requested seats exceed maximum capacity for this external event",
+          });
+        }
+      }
+    }
+
+    // 4. Calculate amount (same logic as authenticated booking)
+    let ticketPrice = 0;
+
+    if (!isExternal) {
+      ticketPrice = event.price || 0;
+    } else {
+      if (event.eventType === "paid") {
+        ticketPrice = event.ticketPrice || 0;
+      } else {
+        ticketPrice = 0;
+      }
+    }
+
+    const totalAmount = ticketPrice * seats;
+
+    // NOTE:
+    // Guest bookings pay directly via Paystack on the frontend.
+    // We do NOT touch wallets or create Transaction records here.
+
+    // 5. Create booking record
+    const booking = await Booking.create({
+      // user is intentionally left undefined for guests
+      customerName,
+      customerEmail,
+      event: event._id,
+      seats,
+      amountPaid: totalAmount,
+      status: "confirmed",
+    });
+
+    // 6. Reduce internal event seatsAvailable (if used)
+    if (!isExternal && typeof event.seatsAvailable === "number") {
+      event.seatsAvailable -= seats;
+      if (event.seatsAvailable < 0) event.seatsAvailable = 0;
+      await event.save();
+    }
+
+    // 7. Send confirmation email to guest (non-blocking)
+    try {
+      await sendEventBookingEmail({
+        user: { fullName: customerName, email: customerEmail },
+        event,
+        booking,
+        amount: totalAmount,
+      });
+    } catch (emailErr) {
+      console.error(
+        "⚠️ Failed to send guest event booking email:",
+        emailErr.message
+      );
+    }
+
+    return res.status(201).json({
+      success: true,
+      message: "Guest booking created successfully",
+      booking,
+      totalAmount,
+    });
+  } catch (err) {
+    console.error("createGuestBooking error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Server error while creating guest booking",
       error: err.message,
     });
   }
@@ -199,8 +347,12 @@ exports.getUserBookings = async (req, res) => {
       ExternalEvent.find({ _id: { $in: eventIds } }).lean(),
     ]);
 
-    const internalMap = new Map(internalEvents.map((e) => [String(e._id), e]));
-    const externalMap = new Map(externalEvents.map((e) => [String(e._id), e]));
+    const internalMap = new Map(
+      internalEvents.map((e) => [String(e._id), e])
+    );
+    const externalMap = new Map(
+      externalEvents.map((e) => [String(e._id), e])
+    );
 
     const enriched = bookings.map((b) => {
       const key = String(b.event);
@@ -224,18 +376,12 @@ exports.getUserBookings = async (req, res) => {
     console.error("getUserBookings error:", err);
     return res.status(500).json({
       success: false,
-      message: "Server error while fetching bookings",
+      message: "Failed to fetch user bookings",
       error: err.message,
     });
   }
 };
 
-/**
- * PATCH /api/bookings/:id/cancel
- * - User-initiated cancellation
- * - Refunds amountPaid to wallet
- * - Restores seatsAvailable for internal events
- */
 exports.cancelBooking = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -262,8 +408,6 @@ exports.cancelBooking = async (req, res) => {
         message: "This booking is already cancelled",
       });
     }
-
-    // Optional: You could check event date and disallow cancellation after event date
 
     // Refund amountPaid to user's wallet (if > 0)
     let wallet = await Wallet.findOne({ user: userId });
